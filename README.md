@@ -16,8 +16,8 @@
 >   to `~/.cache/codecolony/url`.
 >
 > Build and install: `colony/bundle-macos --install`, start Code Colony, then run "Code Colony: open beside
-> this pane" from the command palette. Use `HERDR_APP_HOME=~/.config/herdr-colony herdr-app ...` to reach this
-> app from the command line. Upstream changes arrive by rebasing on herdrdev/herdr-app, followed by
+> this pane" from the command palette. To reach this app from the command line, run `herdr-app` with
+> `HERDR_APP_HOME=~/.config/herdr-colony` set. Upstream changes arrive by rebasing on herdrdev/herdr-app, followed by
 > [colony/MANUAL-CHECKS.md](colony/MANUAL-CHECKS.md); the fork ends when upstream ships a web view element.
 > The rest of this README is upstream's.
 
