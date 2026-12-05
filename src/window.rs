@@ -1088,7 +1088,13 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
+        #[cfg(target_os = "macos")]
+        let native_views = settings::get().native_views;
         if settings::set(s) {
+            #[cfg(target_os = "macos")]
+            if settings::get().native_views != native_views {
+                crate::macos::refresh_menus(cx);
+            }
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }

@@ -288,6 +288,7 @@ mod mac {
         let spec = request.payload().downcast_ref::<Spec>().ok_or_else(|| anyhow::anyhow!("not a native element"))?.clone();
         let key = spec.key();
         let effects = request.app_effects()?;
+        let element = format!("native-view:{}", request.element_id());
         let laid_out = key.clone();
         let native = request.with_window_app(|window, cx| {
             let native = match attached(&key, window) {
@@ -299,9 +300,10 @@ mod mac {
                     attach(key.clone(), make_view(&spec)?, window, cx)?
                 }
             };
-            // Each mod copy showing the view holds it, once; its hold ends when the copy closes.
+            // Each element showing the view holds it; its hold ends when the element shows another
+            // view or its mod copy closes.
             let held = key.clone();
-            effects.replace(format!("native-view:{key}"), "", window, cx, move |_| {
+            effects.replace(element, key.clone(), window, cx, move |_| {
                 hold(&held);
                 Box::new(move |_: &mut App| release(&held))
             })?;
