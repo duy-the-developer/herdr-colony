@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "palette": [
+    { "title": "Code Colony: open beside this pane", "command": "pane.split", "args": { "direction": "right", "mod": "code-colony" }, "words": "code colony map web" },
+    { "title": "Code Colony: open in a new tab", "command": "tab.new", "args": { "mod": "code-colony", "name": "Code Colony" }, "words": "code colony map web" }
+  ]
+}

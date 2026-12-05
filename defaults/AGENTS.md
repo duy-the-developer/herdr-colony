@@ -1056,6 +1056,8 @@ What's about the user, never a look:
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and
   drags to move through it.
+- `native_views`: `false` stops mods from showing native views (`native_web`,
+  `native_surface`; macOS only, default `true`).
 - `telemetry`: `false` stops anonymous usage data and deletes what wasn't
   sent (on when absent; Settings → Privacy shows each report word for
   word, and `telemetry()` in mods). Once a day the app sends counts:
@@ -1149,6 +1151,24 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   timers keep running while hidden, so poll gently. Another layout starts its
   mods fresh (pane mods belong to their tab and stay); a block removed or given
   another mod or props starts over. `<mod>.<command>` reaches shown copies only.
+- Native views (macOS only, on unless settings.json has `"native_views": false`):
+  `import { native_web, native_surface } from "gpui-component"`.
+  `native_web("https://…")` shows a page in a system web view, which takes its
+  own pointer and keyboard input. Clicking into it makes its pane the focused
+  one, and a pane that gets focus (`pane.go`, `pane.focus`) gives the page the
+  keyboard. Links to new windows or other sites open in the default browser;
+  only the page's own origin loads in the view. A pinch reaches the page as
+  WebKit gesture events instead of magnifying it, and the Edit menu's Undo,
+  Redo, Cut, Copy, Paste and Select All work in it. Don't make such a mod
+  `"focusable"`: its pane already hands the page the keyboard. `native_surface("name")` shows the frames
+  another process hands over as IOSurfaces, without copying: one mach message a
+  frame to the service named in `native-surface.service` in this folder
+  (`msgh_id` 1, one port descriptor with the surface's mach port, then the name
+  as 64 NUL-padded bytes). A surface takes no input: put an element over it.
+  Both sit beneath Herdr's own drawing, so popups cover them, and fill their
+  parent unless sized. A view lasts until the last mod copy showing it closes.
+  Creating one on another system, or while the setting is off, throws.
+  `herdr-app shot` shows their place empty.
 - Images and SVGs are referenced from `~/.config/herdr-app`:
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every

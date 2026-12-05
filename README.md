@@ -1,5 +1,26 @@
 # Herdr
 
+> **This is Herdr Colony**, a personal macOS fork of [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app)
+> that tracks its `master` and adds only what it needs to show [Code Colony](https://github.com/duy-the-developer/codecolony)'s
+> map in a pane. It is not Herdr and is not distributed under the Herdr name. It carries:
+>
+> - upstream draft PR [#1787](https://github.com/herdrdev/herdr-app/pull/1787) by wis-graph: the `native_web` and
+>   `native_surface` mod elements (macOS; on by default in this fork, `"native_views": false` in settings.json turns them off). They are fork-only elements,
+>   not covered by the API lock in `api/`, and may change when upstream ships its own;
+> - web view fixes in `src/native_views.rs`: clicking the page focuses its pane and `pane.go` moves the keyboard
+>   in and out of it, new-window and other-origin links open in the default browser, Undo, Redo, Cut and
+>   Select All in the Edit menu, and a pinch goes to the page instead of magnifying it;
+> - `colony/bundle-macos`, which builds `Herdr Colony.app` (bundle id `io.github.duy-the-developer.herdr-colony`,
+>   app home `~/.config/herdr-colony`) to sit beside the official Herdr.app without replacing it or its
+>   `herdr-app` command link, and `colony/mods/code-colony`, which opens the map from the URL Code Colony writes
+>   to `~/.cache/codecolony/url`.
+>
+> Build and install: `colony/bundle-macos --install`, start Code Colony, then run "Code Colony: open beside
+> this pane" from the command palette. To reach this app from the command line, run `herdr-app` with
+> `HERDR_APP_HOME=~/.config/herdr-colony` set. Upstream changes arrive by rebasing on herdrdev/herdr-app, followed by
+> [colony/MANUAL-CHECKS.md](colony/MANUAL-CHECKS.md); the fork ends when upstream ships a web view element.
+> The rest of this README is upstream's.
+
 Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
 
 ## Install
