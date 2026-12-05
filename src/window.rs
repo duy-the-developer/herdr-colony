@@ -584,6 +584,8 @@ impl AppWindow {
 
     fn with_file_events(core: Arc<Core>, requests: async_channel::Receiver<Request>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let runtime = ShellRuntime::new_with_components(cx, crate::native_views::components()).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
+        let this = cx.weak_entity();
+        crate::native_views::when_focused(move |at, _, cx| drop(this.update(cx, |this, cx| this.native_view_focused(at, cx))));
         if let (Some(runtime), Some(events)) = (&runtime, &file_events) {
             runtime.set_source_revision_provider(events.revision_provider());
         }
@@ -2050,7 +2052,25 @@ impl AppWindow {
     }
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
-        self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
+        self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx)).or_else(|| {
+            // A mod pane showing a web view gives it the keyboard (native_views.rs).
+            let area = self.copies.contains_key(pane).then(|| self.bounds.borrow().get(pane).copied()).flatten()?;
+            crate::native_views::focus_within(area, cx)
+        })
+    }
+
+    /// A click into a web view: the pane it is in becomes the focused one, as a click on
+    /// any other part of a mod pane makes it (`render_slot`).
+    fn native_view_focused(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let pane = self.bounds.borrow().iter().find(|(id, bounds)| bounds.contains(&at) && self.copies.contains_key(*id) && self.model.active_tab().is_some_and(|tab| tab.shown().visible_blocks().iter().any(|n| n.id == **id))).map(|(id, _)| id.clone());
+        if let Some(id) = pane.filter(|id| self.focused_pane.as_deref() != Some(id.as_str())) {
+            self.focused_block = None;
+            self.model.focus_pane(&id);
+            self.focused_pane = Some(id);
+            self.publish(cx);
+            self.save();
+            cx.notify();
+        }
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {

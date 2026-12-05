@@ -1154,7 +1154,13 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - Native views (macOS only, off unless settings.json has `"native_views": true`):
   `import { native_web, native_surface } from "gpui-component"`.
   `native_web("https://…")` shows a page in a system web view, which takes its
-  own pointer and keyboard input. `native_surface("name")` shows the frames
+  own pointer and keyboard input. Clicking into it makes its pane the focused
+  one, and a pane that gets focus (`pane.go`, `pane.focus`) gives the page the
+  keyboard. Links to new windows or other sites open in the default browser;
+  only the page's own origin loads in the view. A pinch reaches the page as
+  WebKit gesture events instead of magnifying it, and the Edit menu's Undo,
+  Redo, Cut, Copy, Paste and Select All work in it. Don't make such a mod
+  `"focusable"`: its pane already hands the page the keyboard. `native_surface("name")` shows the frames
   another process hands over as IOSurfaces, without copying: one mach message a
   frame to the service named in `native-surface.service` in this folder
   (`msgh_id` 1, one port descriptor with the surface's mach port, then the name

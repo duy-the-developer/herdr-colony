@@ -14,8 +14,15 @@
 //! port descriptor holding the IOSurface's mach port (`IOSurfaceCreateMachPort`), then the
 //! element's name as 64 NUL-padded bytes. The newest frame for a name is shown; a frame for a name
 //! no mod shows is dropped.
+//!
+//! herdr-colony (the fork, see README.md) adds what a web view needs to sit in a pane:
+//! - a click into the view makes its pane Herdr's focused pane ([`when_focused`]), and a pane
+//!   that gains focus hands the keyboard to the view inside it ([`focus_within`]);
+//! - links to new windows and other origins open in the system browser ([`route`]);
+//! - Undo, Redo, Cut and Select All in the Edit menu, sent to the focused web view ([`edit_menu`]);
+//! - no page magnification: a pinch reaches the page as WebKit gesture events.
 
-use gpui::AnyElement;
+use gpui::{AnyElement, App, Bounds, FocusHandle, Pixels, Point, Window};
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument, ComponentDescriptor,
     ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, DEFAULT_COMPONENT_MODULE,
@@ -120,6 +127,81 @@ pub fn components() -> FrozenComponentRegistry {
     registry.freeze().expect("the native catalog freezes")
 }
 
+/// Called with the center of a native view, in window pixels, when it takes the keyboard (a
+/// click into it): the window makes the pane there its focused pane.
+pub fn when_focused(hook: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) {
+    #[cfg(target_os = "macos")]
+    mac::when_focused(std::rc::Rc::new(hook));
+    #[cfg(not(target_os = "macos"))]
+    let _ = hook;
+}
+
+/// The handle that gives the keyboard to the shown web view inside `area` (a pane's bounds), if any.
+pub fn focus_within(area: Bounds<Pixels>, cx: &App) -> Option<FocusHandle> {
+    #[cfg(target_os = "macos")]
+    return mac::focus_within(area, cx);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (area, cx);
+        None
+    }
+}
+
+/// Adds Undo, Redo, Cut and Select All to the Edit menu the app just built. They go to the
+/// focused web view, which handles them as Safari does, and are off anywhere else.
+#[cfg(target_os = "macos")]
+pub fn edit_menu() {
+    if crate::settings::get().native_views {
+        mac::edit_menu();
+    }
+}
+
+/// Where a web view's navigation goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum Route {
+    /// Loads in the view.
+    Stay,
+    /// Opens in the system browser (or mail app) instead.
+    Browser,
+    /// Goes nowhere.
+    Drop,
+}
+
+/// Where a navigation to `url` goes, from a view opened on `home`. Only the page's own origin
+/// stays in the view; a new window or another site opens in the browser, so a link never takes
+/// the pane away from its page. Nothing else leaves the view: a `file:` link could open an app.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn route(home: Option<&str>, url: &str, new_window: bool) -> Route {
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase()).unwrap_or_default();
+    match scheme.as_str() {
+        "http" | "https" if new_window => Route::Browser,
+        "http" | "https" => match (home.and_then(origin), origin(url)) {
+            (Some(home), Some(there)) if home != there => Route::Browser,
+            _ => Route::Stay,
+        },
+        "mailto" => Route::Browser,
+        "about" | "data" | "blob" | "javascript" if !new_window => Route::Stay,
+        _ => Route::Drop,
+    }
+}
+
+/// An http(s) URL's origin: scheme, host and port, with the scheme's default port left out.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host).to_ascii_lowercase();
+    let host = host.strip_suffix(default_port).unwrap_or(&host);
+    Some(format!("{scheme}://{host}"))
+}
+
 struct Native;
 
 impl ComponentMaterializer for Native {
@@ -136,11 +218,16 @@ impl ComponentMaterializer for Native {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::Spec;
-    use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, Styled as _, div};
+    use super::{Route, Spec};
+    use gpui::{AnyElement, App, Bounds, FocusHandle, Focusable as _, IntoElement as _, ParentElement as _, Pixels, Point, Refineable as _, Styled as _, Window, canvas, div};
     use herdr_shell::MaterializeRequest;
-    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-    use std::{cell::{Cell, RefCell}, collections::HashMap, ffi::c_void, ptr::NonNull};
+    use objc2::{
+        class, msg_send,
+        rc::Retained,
+        runtime::{AnyObject, Bool, ClassBuilder, Sel},
+        sel,
+    };
+    use std::{cell::{Cell, RefCell}, collections::HashMap, ffi::c_void, ptr::NonNull, rc::Rc};
 
     #[link(name = "WebKit", kind = "framework")]
     unsafe extern "C" {}
@@ -153,10 +240,40 @@ mod mac {
         owners: usize,
         /// A frame has been shown on it (logged once, to tell a silent renderer from a wrong name).
         framed: Cell<bool>,
+        /// Where its element was last laid out, in window pixels: which pane it is in.
+        bounds: Cell<Option<Bounds<Pixels>>>,
+        /// Tells the window when the view takes the keyboard.
+        _focus_in: gpui::Subscription,
     }
+
+    type FocusHook = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
     thread_local! {
         static SLOTS: RefCell<HashMap<String, Slot>> = RefCell::new(HashMap::new());
+        static ON_FOCUS: RefCell<Option<FocusHook>> = const { RefCell::new(None) };
+        /// One delegate serves every web view; WebKit holds delegates weakly, so this keeps it.
+        static DELEGATE: Retained<AnyObject> = web_delegate();
+        /// The target of the Edit items added here; menu items hold their target weakly.
+        static EDIT_TARGET: Retained<AnyObject> = edit_target();
+    }
+
+    pub(super) fn when_focused(hook: FocusHook) {
+        ON_FOCUS.set(Some(hook));
+    }
+
+    /// A shown web view whose element lies inside `area`.
+    pub(super) fn focus_within(area: Bounds<Pixels>, cx: &App) -> Option<FocusHandle> {
+        SLOTS.with_borrow(|slots| {
+            slots
+                .iter()
+                .filter(|(key, slot)| key.starts_with("web:") && slot.bounds.get().is_some_and(|b| area.contains(&b.center())))
+                .find(|(_, slot)| {
+                    // SAFETY: a live NSView, read on the main thread. A view in a hidden tab is hidden.
+                    let hidden: bool = unsafe { msg_send![&*slot.view, isHiddenOrHasHiddenAncestor] };
+                    !hidden
+                })
+                .map(|(_, slot)| slot.native.focus_handle(cx))
+        })
     }
 
     pub(super) fn materialize(mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
@@ -171,6 +288,7 @@ mod mac {
         let spec = request.payload().downcast_ref::<Spec>().ok_or_else(|| anyhow::anyhow!("not a native element"))?.clone();
         let key = spec.key();
         let effects = request.app_effects()?;
+        let laid_out = key.clone();
         let native = request.with_window_app(|window, cx| {
             let native = match attached(&key, window) {
                 Some(native) => native,
@@ -189,7 +307,14 @@ mod mac {
             })?;
             Ok(native)
         })?;
-        Ok(wrapper.child(native).into_any_element())
+        // Records where the view is, so a click into it can focus its pane and its pane can focus it.
+        let place = canvas(
+            move |bounds, _, _| SLOTS.with_borrow(|slots| slots.get(&laid_out).map(|slot| slot.bounds.set(Some(bounds)))),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        Ok(wrapper.child(place).child(native).into_any_element())
     }
 
     /// The view already attached to this window under `key`.
@@ -204,10 +329,18 @@ mod mac {
         let native = unsafe { gpui::NativeView::new(pointer, window, cx) }?;
         // Shown for the frame or two the view trails its element after a move or resize.
         native.set_background(crate::settings::color("background"), cx);
+        let focused = key.clone();
+        let focus_in = window.on_focus_in(&native.focus_handle(cx), cx, move |window, cx| {
+            let at = SLOTS.with_borrow(|slots| slots.get(&focused).and_then(|slot| slot.bounds.get()));
+            if let (Some(at), Some(hook)) = (at, ON_FOCUS.with_borrow(Clone::clone)) {
+                hook(at.center(), window, cx);
+            }
+        });
         SLOTS.with_borrow_mut(|slots| {
             let owners = slots.get(&key).map_or(0, |old| old.owners);
             tracing::debug!("native view attached: {key}");
-            slots.insert(key, Slot { native: native.clone(), view, window: window.window_handle(), owners, framed: Cell::new(false) });
+            let slot = Slot { native: native.clone(), view, window: window.window_handle(), owners, framed: Cell::new(false), bounds: Cell::new(None), _focus_in: focus_in };
+            slots.insert(key, slot);
         });
         Ok(native)
     }
@@ -255,12 +388,255 @@ mod mac {
                     let address: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*text];
                     anyhow::ensure!(!address.is_null(), "not a URL: {url}");
                     let view: Retained<AnyObject> = msg_send![class, new];
-                    // Pinch zooms the page, as in Safari (off by default in a bare web view).
-                    let _: () = msg_send![&*view, setAllowsMagnification: true];
+                    // No page magnification (a bare web view's default): a pinch then reaches the
+                    // page as WebKit gesture events, which a map can zoom by itself.
+                    let _: () = msg_send![&*view, setAllowsMagnification: false];
+                    DELEGATE.with(|delegate| {
+                        let _: () = msg_send![&*view, setNavigationDelegate: &**delegate];
+                        let _: () = msg_send![&*view, setUIDelegate: &**delegate];
+                    });
                     let request: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: address];
                     let _: *mut AnyObject = msg_send![&*view, loadRequest: request];
                     Ok(view)
                 }
+            }
+        }
+    }
+
+    /// The page a web view was opened on.
+    fn home_of(web: *const AnyObject) -> Option<String> {
+        SLOTS.with_borrow(|slots| {
+            slots.iter().find(|(_, slot)| std::ptr::eq(Retained::as_ptr(&slot.view), web)).and_then(|(key, _)| key.strip_prefix("web:").map(str::to_owned))
+        })
+    }
+
+    /// The URL a navigation action asks for, and whether it asks for a new window.
+    ///
+    /// SAFETY: `action` is a live `WKNavigationAction`.
+    unsafe fn requested(action: *mut AnyObject) -> Option<(String, bool)> {
+        unsafe {
+            let target: *mut AnyObject = msg_send![action, targetFrame];
+            let request: *mut AnyObject = msg_send![action, request];
+            let url: *mut AnyObject = msg_send![request, URL];
+            if url.is_null() {
+                return None;
+            }
+            let text: *mut objc2_foundation::NSString = msg_send![url, absoluteString];
+            Some((text.as_ref()?.to_string(), target.is_null()))
+        }
+    }
+
+    /// Hands `url` to the system: the default browser, or the mail app for `mailto:`.
+    fn open_outside(url: &str) {
+        let text = objc2_foundation::NSString::from_str(url);
+        // SAFETY: plain AppKit calls on the main thread.
+        unsafe {
+            let address: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*text];
+            if !address.is_null() {
+                let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+                let _: Bool = msg_send![workspace, openURL: address];
+            }
+        }
+    }
+
+    /// Follows [`super::route`] for one navigation; true when it loads in the view.
+    fn follow(web: *mut AnyObject, action: *mut AnyObject) -> bool {
+        // SAFETY: WebKit hands over a live action.
+        let Some((url, new_window)) = (unsafe { requested(action) }) else { return false };
+        // SAFETY: the action's frame, when it has one, is live; frames inside the page stay in it.
+        let subframe = unsafe {
+            let target: *mut AnyObject = msg_send![action, targetFrame];
+            let main: bool = !target.is_null() && msg_send![target, isMainFrame];
+            !target.is_null() && !main
+        };
+        if subframe {
+            return true;
+        }
+        match super::route(home_of(web).as_deref(), &url, new_window) {
+            Route::Stay => true,
+            Route::Browser => {
+                open_outside(&url);
+                false
+            }
+            Route::Drop => false,
+        }
+    }
+
+    /// The start of every Objective-C block (the Blocks ABI): what calling one needs.
+    #[repr(C)]
+    struct BlockHeader {
+        isa: *const c_void,
+        flags: i32,
+        reserved: i32,
+        invoke: unsafe extern "C" fn(*mut BlockHeader, isize),
+    }
+
+    /// `WKNavigationDelegate`'s `webView:decidePolicyForNavigationAction:decisionHandler:`.
+    extern "C-unwind" fn decide(_: &AnyObject, _: Sel, web: *mut AnyObject, action: *mut AnyObject, handler: *mut AnyObject) {
+        // WKNavigationActionPolicyCancel is 0, Allow is 1.
+        let policy = isize::from(follow(web, action));
+        let handler = handler.cast::<BlockHeader>();
+        if !handler.is_null() {
+            // SAFETY: WebKit's decision handler is a `void (^)(WKNavigationActionPolicy)` block,
+            // called once with the block itself first, as the Blocks ABI has it.
+            unsafe { ((*handler).invoke)(handler, policy) };
+        }
+    }
+
+    /// `WKUIDelegate`'s `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:`:
+    /// a page's new window opens in the browser, never as a window of this app.
+    extern "C-unwind" fn create(_: &AnyObject, _: Sel, web: *mut AnyObject, _: *mut AnyObject, action: *mut AnyObject, _: *mut AnyObject) -> *mut AnyObject {
+        // SAFETY: WebKit hands over a live action.
+        if let Some((url, _)) = unsafe { requested(action) }
+            && super::route(home_of(web).as_deref(), &url, true) == Route::Browser
+        {
+            open_outside(&url);
+        }
+        std::ptr::null_mut()
+    }
+
+    fn web_delegate() -> Retained<AnyObject> {
+        let class = objc2::runtime::AnyClass::get(c"HerdrColonyWebDelegate").unwrap_or_else(|| {
+            let mut builder = ClassBuilder::new(c"HerdrColonyWebDelegate", class!(NSObject)).expect("a free class name");
+            // SAFETY: the signatures match WebKit's delegate methods.
+            unsafe {
+                builder.add_method(
+                    sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
+                    decide as extern "C-unwind" fn(_, _, _, _, _),
+                );
+                builder.add_method(
+                    sel!(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:),
+                    create as extern "C-unwind" fn(_, _, _, _, _, _) -> _,
+                );
+            }
+            builder.register()
+        });
+        // SAFETY: a plain allocation of an NSObject subclass.
+        unsafe { msg_send![class, new] }
+    }
+
+    /// Where an added Edit item's action goes: the first responder of the key window when it is a
+    /// web view or inside one, or the nearest of its next responders that takes the action.
+    ///
+    /// GPUI's menu delegate must never see these items: its handlers only know the items it built
+    /// (and, on GPUI 0.3.14, an item it doesn't know leaves its menu lock held, hanging the app).
+    /// So the walk stops before the application and its delegate.
+    fn edit_receiver(action: Sel) -> Option<*mut AnyObject> {
+        // SAFETY: AppKit calls on the main thread, where menus are validated and sent.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let delegate: *mut AnyObject = msg_send![app, delegate];
+            let window: *mut AnyObject = msg_send![app, keyWindow];
+            if window.is_null() {
+                return None;
+            }
+            let first: *mut AnyObject = msg_send![window, firstResponder];
+            let web = objc2::runtime::AnyClass::get(c"WKWebView")?;
+            let view = objc2::runtime::AnyClass::get(c"NSView")?;
+            let mut inside = first;
+            while !inside.is_null() {
+                let is_web: bool = msg_send![inside, isKindOfClass: web];
+                let is_view: bool = msg_send![inside, isKindOfClass: view];
+                if is_web {
+                    break;
+                }
+                inside = if is_view { msg_send![inside, superview] } else { std::ptr::null_mut() };
+            }
+            if inside.is_null() {
+                return None;
+            }
+            let mut responder = first;
+            while !responder.is_null() && responder != app && responder != delegate {
+                let takes: bool = msg_send![responder, respondsToSelector: action];
+                if takes {
+                    return Some(responder);
+                }
+                responder = msg_send![responder, nextResponder];
+            }
+            None
+        }
+    }
+
+    /// `undo:`, `redo:`, `cut:` and `selectAll:` from an added Edit item.
+    extern "C-unwind" fn forward_edit(_: &AnyObject, action: Sel, sender: *mut AnyObject) {
+        if let Some(receiver) = edit_receiver(action) {
+            // SAFETY: `receiver` takes `action`, checked on this main-thread turn.
+            unsafe {
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let _: Bool = msg_send![app, sendAction: action, to: receiver, from: sender];
+            }
+        }
+    }
+
+    /// On while a web view has the keyboard and its responder allows the action (Undo with nothing
+    /// to undo is off, as in Safari).
+    extern "C-unwind" fn validate_edit(_: &AnyObject, _: Sel, item: *mut AnyObject) -> Bool {
+        // SAFETY: AppKit hands over a live menu item, on the main thread.
+        unsafe {
+            let action: Option<Sel> = msg_send![item, action];
+            let Some(receiver) = action.and_then(edit_receiver) else { return Bool::NO };
+            let asks: bool = msg_send![receiver, respondsToSelector: sel!(validateUserInterfaceItem:)];
+            if asks { msg_send![receiver, validateUserInterfaceItem: item] } else { Bool::YES }
+        }
+    }
+
+    fn edit_target() -> Retained<AnyObject> {
+        let class = objc2::runtime::AnyClass::get(c"HerdrColonyEditTarget").unwrap_or_else(|| {
+            let mut builder = ClassBuilder::new(c"HerdrColonyEditTarget", class!(NSObject)).expect("a free class name");
+            // SAFETY: the signatures match AppKit's action and validation methods.
+            unsafe {
+                for action in [sel!(undo:), sel!(redo:), sel!(cut:), sel!(selectAll:)] {
+                    builder.add_method(action, forward_edit as extern "C-unwind" fn(_, _, _));
+                }
+                builder.add_method(sel!(validateMenuItem:), validate_edit as extern "C-unwind" fn(_, _, _) -> _);
+            }
+            builder.register()
+        });
+        // SAFETY: a plain allocation of an NSObject subclass.
+        unsafe { msg_send![class, new] }
+    }
+
+    /// See [`super::edit_menu`]. GPUI builds the menu bar anew each time, so this runs after each.
+    pub(super) fn edit_menu() {
+        const COMMAND: usize = 1 << 20;
+        const SHIFT: usize = 1 << 17;
+        // SAFETY: AppKit menu calls on the main thread, where the menu bar is built.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let bar: *mut AnyObject = msg_send![app, mainMenu];
+            if bar.is_null() {
+                return;
+            }
+            let edit: *mut AnyObject = msg_send![bar, itemWithTitle: &*objc2_foundation::NSString::from_str("Edit")];
+            let menu: *mut AnyObject = if edit.is_null() { std::ptr::null_mut() } else { msg_send![edit, submenu] };
+            if menu.is_null() {
+                return;
+            }
+            let index_of = |action: Sel| -> isize { msg_send![menu, indexOfItemWithTarget: std::ptr::null::<AnyObject>(), andAction: action] };
+            let target = EDIT_TARGET.with(|target| Retained::as_ptr(target).cast_mut());
+            let added: isize = msg_send![menu, indexOfItemWithTarget: target, andAction: sel!(undo:)];
+            if added >= 0 {
+                return;
+            }
+            let insert = |title: &str, action: Sel, key: &str, modifiers: usize, at: isize| {
+                let title = objc2_foundation::NSString::from_str(title);
+                let key = objc2_foundation::NSString::from_str(key);
+                let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
+                let item: Retained<AnyObject> = Retained::from_raw(msg_send![item, initWithTitle: &*title, action: action, keyEquivalent: &*key]).expect("a menu item");
+                let _: () = msg_send![&*item, setKeyEquivalentModifierMask: modifiers];
+                // Its own target, so neither the responder chain nor GPUI's delegate is asked.
+                let _: () = msg_send![&*item, setTarget: target];
+                let _: () = msg_send![menu, insertItem: &*item, atIndex: at];
+            };
+            insert("Undo", sel!(undo:), "z", COMMAND, 0);
+            insert("Redo", sel!(redo:), "z", COMMAND | SHIFT, 1);
+            let separator: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
+            let _: () = msg_send![menu, insertItem: separator, atIndex: 2isize];
+            let copy = index_of(sel!(copy:));
+            insert("Cut", sel!(cut:), "x", COMMAND, if copy >= 0 { copy } else { 3 });
+            let paste = index_of(sel!(paste:));
+            if paste >= 0 {
+                insert("Select All", sel!(selectAll:), "a", COMMAND, paste + 1);
             }
         }
     }
@@ -475,6 +851,40 @@ mod tests {
         assert!(surface_name("cad:dock").is_ok());
         assert!(surface_name("").is_err());
         assert!(surface_name(&"n".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn only_the_pages_own_origin_stays_in_the_view() {
+        let home = Some("http://127.0.0.1:4320/#token=abc");
+        // The page's own links and reloads stay.
+        assert_eq!(route(home, "http://127.0.0.1:4320/api/world", false), Route::Stay);
+        assert_eq!(route(home, "HTTP://127.0.0.1:4320", false), Route::Stay);
+        // A new window, even on the same origin, and another site go to the browser.
+        assert_eq!(route(home, "http://127.0.0.1:4320/other", true), Route::Browser);
+        assert_eq!(route(home, "https://github.com/o/r/pull/1", false), Route::Browser);
+        assert_eq!(route(home, "https://github.com/o/r/pull/1", true), Route::Browser);
+        assert_eq!(route(home, "http://localhost:4320/", false), Route::Browser, "another host is another origin");
+        assert_eq!(route(home, "http://127.0.0.1:4321/", false), Route::Browser, "another port is another origin");
+        assert_eq!(route(home, "mailto:a@example.com", false), Route::Browser);
+        // What the page builds itself stays; nothing local leaves the view.
+        assert_eq!(route(home, "about:blank", false), Route::Stay);
+        assert_eq!(route(home, "blob:http://127.0.0.1:4320/x", false), Route::Stay);
+        assert_eq!(route(home, "about:blank", true), Route::Drop);
+        assert_eq!(route(home, "file:///Applications/Calculator.app", false), Route::Drop);
+        assert_eq!(route(home, "file:///etc/hosts", true), Route::Drop);
+        // A view whose page is unknown keeps its navigations.
+        assert_eq!(route(None, "https://example.com/", false), Route::Stay);
+    }
+
+    #[test]
+    fn an_origin_is_scheme_host_and_port() {
+        assert_eq!(origin("https://Example.com/a?b#c").as_deref(), Some("https://example.com"));
+        assert_eq!(origin("https://example.com:443/").as_deref(), Some("https://example.com"));
+        assert_eq!(origin("http://example.com:80").as_deref(), Some("http://example.com"));
+        assert_eq!(origin("http://user:pw@example.com:8080/").as_deref(), Some("http://example.com:8080"));
+        assert_eq!(origin("http://127.0.0.1:4320#token=x").as_deref(), Some("http://127.0.0.1:4320"));
+        assert_eq!(origin("file:///etc/hosts"), None);
+        assert_eq!(origin("mailto:a@example.com"), None);
     }
 
     #[cfg(target_os = "macos")]

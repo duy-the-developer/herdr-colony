@@ -29,6 +29,7 @@ pub fn action(name: &str) -> Option<Box<dyn Action>> {
 pub fn refresh_menus(cx: &mut App) {
     let shown = crate::mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned));
     cx.set_menus(menus(&crate::window::layout_names(), shown.as_deref()));
+    crate::native_views::edit_menu();
 }
 
 /// An item that runs a command as keys.json names it (`pane.split:right`).

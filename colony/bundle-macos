@@ -1,0 +1,78 @@
+#!/bin/bash
+# Builds Herdr Colony.app: this fork under its own name, bundle id and app
+# home, so it sits beside the official Herdr.app without replacing the app,
+# its `herdr-app` command link or its settings.
+#
+#   colony/bundle-macos            builds target/Herdr Colony.app
+#   colony/bundle-macos --install  also puts it in ~/Applications, and the
+#                                  code-colony mod in its app home
+#
+# HERDR_COLONY_HOME picks the app home (default ~/.config/herdr-colony).
+# HC_SESSION, when set, gives the app its own herdr-core session; by default
+# it shares the default session's terminals with Herdr.
+set -euo pipefail
+
+[[ $(uname -s) == Darwin ]] || { echo 'Herdr Colony needs macOS.' >&2; exit 1; }
+install=0
+case "${1:-}" in
+    --install) install=1 ;;
+    "") ;;
+    *) echo "usage: $0 [--install]" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+cargo build --release --locked
+
+app_home="${HERDR_COLONY_HOME:-$HOME/.config/herdr-colony}"
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+app="target/Herdr Colony.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp target/release/herdr-app "$app/Contents/MacOS/HerdrColony"
+cp assets/icons/Herdr.icns "$app/Contents/Resources/HerdrColony.icns"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>HerdrColony</string>
+    <key>CFBundleIdentifier</key><string>io.github.duy-the-developer.herdr-colony</string>
+    <key>CFBundleName</key><string>Herdr Colony</string>
+    <key>CFBundleDisplayName</key><string>Herdr Colony</string>
+    <key>CFBundleIconFile</key><string>HerdrColony</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Herdr Colony can use the microphone, for example for voice input.</string>
+    <key>NSCameraUsageDescription</key><string>Terminal programs running in Herdr Colony can use the camera.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Herdr Colony can use AppleScript to control other apps.</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSEnvironment</key><dict/>
+</dict></plist>
+PLIST
+plist="$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :LSEnvironment:HERDR_APP_HOME string $app_home" "$plist"
+# Finder does not inherit a login shell's PATH; hc must still be found.
+/usr/libexec/PlistBuddy -c "Add :LSEnvironment:PATH string $HOME/.local/bin:/opt/homebrew/bin:$PATH" "$plist"
+if [[ -n ${HC_SESSION:-} ]]; then
+    /usr/libexec/PlistBuddy -c "Add :LSEnvironment:HC_SESSION string $HC_SESSION" "$plist"
+fi
+codesign --force --sign - "$app"
+echo "Built $app (app home $app_home)."
+[[ $install == 1 ]] || exit 0
+
+dest="$HOME/Applications/Herdr Colony.app"
+mkdir -p "$HOME/Applications"
+rm -rf "$dest.new"
+cp -R "$app" "$dest.new"
+rm -rf "$dest"
+mv "$dest.new" "$dest"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest"
+
+mkdir -p "$app_home/mods"
+rm -rf "$app_home/mods/code-colony"
+cp -R colony/mods/code-colony "$app_home/mods/code-colony"
+if [[ ! -e $app_home/settings.json ]]; then
+    printf '{\n  "native_views": true\n}\n' > "$app_home/settings.json"
+fi
+echo "Installed $dest and the code-colony mod. Quit and reopen Herdr Colony to use the new build."
+grep -q '"native_views": *true' "$app_home/settings.json" || echo "Set \"native_views\": true in $app_home/settings.json to show web views."
