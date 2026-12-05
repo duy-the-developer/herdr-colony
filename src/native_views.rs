@@ -63,7 +63,10 @@ fn admit(enabled: bool) -> Result<(), String> {
 /// The person's choice. `herdr-app check` loads a mod before any settings are applied, so it reads
 /// settings.json itself: a mod that uses these passes its check exactly when it would run.
 fn enabled() -> bool {
-    crate::settings::get().native_views || (crate::mods::checking() && crate::settings::load_person().is_ok_and(|person| person.native_views))
+    if crate::mods::checking() {
+        return crate::settings::load_person().unwrap_or_default().native_views;
+    }
+    crate::settings::get().native_views
 }
 
 /// The same reach `fetch` has: pages over http(s), nothing local.
