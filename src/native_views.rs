@@ -152,8 +152,8 @@ pub fn focus_within(area: Bounds<Pixels>, cx: &App) -> Option<FocusHandle> {
 
 /// Adds Undo, Redo, Cut and Select All to the Edit menu the app just built. They go to the
 /// focused web view, which handles them as Safari does, and are off anywhere else.
-#[cfg(target_os = "macos")]
 pub fn edit_menu() {
+    #[cfg(target_os = "macos")]
     if crate::settings::get().native_views {
         mac::edit_menu();
     }
