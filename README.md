@@ -5,7 +5,7 @@
 > map in a pane. It is not Herdr and is not distributed under the Herdr name. It carries:
 >
 > - upstream draft PR [#1787](https://github.com/herdrdev/herdr-app/pull/1787) by wis-graph: the `native_web` and
->   `native_surface` mod elements (macOS, `"native_views": true` in settings.json). They are fork-only elements,
+>   `native_surface` mod elements (macOS; on by default in this fork, `"native_views": false` in settings.json turns them off). They are fork-only elements,
 >   not covered by the API lock in `api/`, and may change when upstream ships its own;
 > - web view fixes in `src/native_views.rs`: clicking the page focuses its pane and `pane.go` moves the keyboard
 >   in and out of it, new-window and other-origin links open in the default browser, Undo, Redo, Cut and

@@ -412,8 +412,8 @@ pub struct Person {
     /// A draggable scroll position thumb at a terminal pane's right edge.
     #[serde(skip_serializing_if = "is_true")]
     pub pane_scrollbars: bool,
-    /// Let mods show native views (native_views.rs). macOS only; off unless set to true.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    /// Let mods show native views (native_views.rs). macOS only; on unless set to false.
+    #[serde(skip_serializing_if = "is_true")]
     pub native_views: bool,
     /// Minimum terminal text contrast ratio; 1 leaves program colors unchanged.
     pub minimum_contrast: f32,
@@ -488,7 +488,7 @@ impl Default for Person {
             clipboard_write: true,
             copy_on_select: true,
             pane_scrollbars: true,
-            native_views: false,
+            native_views: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
             appearance: Appearance::System,
@@ -587,7 +587,7 @@ impl Default for Settings {
             dark: true,
             colors: BTreeMap::new(),
             pane_scrollbars: true,
-            native_views: false,
+            native_views: true,
             terminal_padding: [10.0, 6.0],
             terminal_opacity: 1.0,
             clipboard_write: true,

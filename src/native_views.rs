@@ -1,4 +1,4 @@
-//! Native views as mod elements: macOS only, and off unless settings.json sets `native_views`.
+//! Native views as mod elements: macOS only, and on unless settings.json sets `native_views` to false.
 //!
 //! - `native_web(url)`: a system web view on an http(s) page.
 //! - `native_surface(name)`: the frames another process hands over for `name`, as IOSurfaces.
@@ -55,7 +55,7 @@ fn admit(enabled: bool) -> Result<(), String> {
         return Err("native views are only supported on macOS".into());
     }
     if !enabled {
-        return Err("native views are off: set \"native_views\": true in settings.json".into());
+        return Err("native views are off: settings.json sets \"native_views\": false".into());
     }
     Ok(())
 }
@@ -104,7 +104,7 @@ pub fn components() -> FrozenComponentRegistry {
                     },
                 )])
                 .with_documentation(
-                    "An http(s) page in a system web view, composited beneath Herdr's own drawing: popups cover it, and it takes its own pointer and keyboard input. macOS only; needs `native_views: true` in settings.json. Fills its parent unless sized.",
+                    "An http(s) page in a system web view, composited beneath Herdr's own drawing: popups cover it, and it takes its own pointer and keyboard input. macOS only; off when settings.json sets `native_views: false`. Fills its parent unless sized.",
                 ),
         )
         .expect("NativeWeb registers");
@@ -120,7 +120,7 @@ pub fn components() -> FrozenComponentRegistry {
                     },
                 )])
                 .with_documentation(
-                    "The frames another process hands over for `name` as IOSurfaces (see `native-surface.service` in the app's folder), shown without copying beneath Herdr's own drawing. It takes no input: put an element over it. macOS only; needs `native_views: true` in settings.json. Fills its parent unless sized.",
+                    "The frames another process hands over for `name` as IOSurfaces (see `native-surface.service` in the app's folder), shown without copying beneath Herdr's own drawing. It takes no input: put an element over it. macOS only; off when settings.json sets `native_views: false`. Fills its parent unless sized.",
                 ),
         )
         .expect("NativeSurface registers");
@@ -840,8 +840,8 @@ mod tests {
                 assert!(admit(enabled).unwrap_err().contains("macOS"));
             }
         }
-        // Off unless the person turns it on.
-        assert!(!crate::settings::Person::default().native_views);
+        // On unless the person turns it off.
+        assert!(crate::settings::Person::default().native_views);
     }
 
     #[test]

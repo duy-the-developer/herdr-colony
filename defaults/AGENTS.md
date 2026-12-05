@@ -1056,8 +1056,8 @@ What's about the user, never a look:
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and
   drags to move through it.
-- `native_views`: `true` lets mods show native views (`native_web`,
-  `native_surface`; macOS only, default `false`).
+- `native_views`: `false` stops mods from showing native views (`native_web`,
+  `native_surface`; macOS only, default `true`).
 - `telemetry`: `false` stops anonymous usage data and deletes what wasn't
   sent (on when absent; Settings → Privacy shows each report word for
   word, and `telemetry()` in mods). Once a day the app sends counts:
@@ -1151,7 +1151,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   timers keep running while hidden, so poll gently. Another layout starts its
   mods fresh (pane mods belong to their tab and stay); a block removed or given
   another mod or props starts over. `<mod>.<command>` reaches shown copies only.
-- Native views (macOS only, off unless settings.json has `"native_views": true`):
+- Native views (macOS only, on unless settings.json has `"native_views": false`):
   `import { native_web, native_surface } from "gpui-component"`.
   `native_web("https://…")` shows a page in a system web view, which takes its
   own pointer and keyboard input. Clicking into it makes its pane the focused

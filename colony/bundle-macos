@@ -8,8 +8,6 @@
 #                                  code-colony mod in its app home
 #
 # HERDR_COLONY_HOME picks the app home (default ~/.config/herdr-colony).
-# HC_SESSION, when set, gives the app its own herdr-core session; by default
-# it shares the default session's terminals with Herdr.
 set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'Herdr Colony needs macOS.' >&2; exit 1; }
@@ -59,11 +57,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :LSEnvironment:HERDR_APP_HOME string $app_home" "$plist"
-# Finder does not inherit a login shell's PATH; hc must still be found.
-/usr/libexec/PlistBuddy -c "Add :LSEnvironment:PATH string $HOME/.local/bin:/opt/homebrew/bin:$PATH" "$plist"
-if [[ -n ${HC_SESSION:-} ]]; then
-    /usr/libexec/PlistBuddy -c "Add :LSEnvironment:HC_SESSION string $HC_SESSION" "$plist"
-fi
 codesign --force --sign - "$app"
 echo "Built $app (app home $app_home)."
 [[ $install == 1 ]] || exit 0
@@ -79,8 +72,4 @@ mv "$dest.new" "$dest"
 mkdir -p "$app_home/mods"
 rm -rf "$app_home/mods/code-colony"
 cp -R colony/mods/code-colony "$app_home/mods/code-colony"
-if [[ ! -e $app_home/settings.json ]]; then
-    printf '{\n  "native_views": true\n}\n' > "$app_home/settings.json"
-fi
 echo "Installed $dest and the code-colony mod. Quit and reopen Herdr Colony to use the new build."
-grep -q '"native_views": *true' "$app_home/settings.json" || echo "Set \"native_views\": true in $app_home/settings.json to show web views."
