@@ -6,8 +6,6 @@
 #   colony/bundle-macos            builds target/Herdr Colony.app
 #   colony/bundle-macos --install  also puts it in ~/Applications, and the
 #                                  code-colony mod in its app home
-#
-# HERDR_COLONY_HOME picks the app home (default ~/.config/herdr-colony).
 set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'Herdr Colony needs macOS.' >&2; exit 1; }
@@ -20,7 +18,7 @@ esac
 cd "$(dirname "$0")/.."
 cargo build --release --locked
 
-app_home="${HERDR_COLONY_HOME:-$HOME/.config/herdr-colony}"
+app_home="$HOME/.config/herdr-colony"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 app="target/Herdr Colony.app"
 rm -rf "$app"
